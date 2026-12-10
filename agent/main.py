@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from . import filters
-from .notify import GreenAPI, send_email, summary_lines
+from .notify import Telegram, send_email, summary_lines
 from .yad2 import BlockedError, Yad2Client
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,9 +46,9 @@ def run(dry_run=False):
         log.error("Yad2 blocked this run: %s (streak %s)", e, st["blocked_streak"])
         save_state(st)
         if st["blocked_streak"] in (6, 48):   # ~3h and ~1 day of failures → tell the user once
-            wa = GreenAPI()
-            if wa.enabled and not dry_run:
-                wa.send_text("⚠️ סוכן הדירות: יד2 חוסם את הסריקה כבר זמן מה. כדאי לבדוק את הלוגים ב-GitHub.")
+            tg = Telegram(st.get("telegram_chat_id"))
+            if tg.enabled and not dry_run:
+                tg.send_text("⚠️ סוכן הדירות: יד2 חוסם את הסריקה כבר זמן מה. כדאי לבדוק את הלוגים ב-GitHub.")
         return []
 
     candidates = [l for l in feed if l.key not in seen and filters.basic_ok(l, cfg)]
@@ -80,17 +80,18 @@ def run(dry_run=False):
             send_email(matches, tpl)
         except Exception as e:
             log.error("email failed: %s", e)
-        wa = GreenAPI()
-        if wa.enabled:
-            limit = n.get("max_whatsapp_per_run", 10)
+        tg = Telegram(st.get("telegram_chat_id"))
+        if tg.enabled:
+            st["telegram_chat_id"] = tg.chat_id
+            limit = n.get("max_telegram_per_run", 10)
             for l in matches[:limit]:
                 try:
-                    wa.send_listing(l, tpl, n.get("photos_per_listing", 3))
-                    time.sleep(2)
+                    tg.send_listing(l, tpl, n.get("photos_per_listing", 3))
+                    time.sleep(1.5)
                 except Exception as e:
-                    log.error("whatsapp failed for %s: %s", l.id, e)
+                    log.error("telegram failed for %s: %s", l.id, e)
             if len(matches) > limit:
-                wa.send_text(f"➕ ועוד {len(matches) - limit} דירות מתאימות — כל הפרטים במייל.")
+                tg.send_text(f"➕ ועוד {len(matches) - limit} דירות מתאימות — כל הפרטים במייל.")
     elif dry_run:
         for l in matches:
             print("\n".join(["-" * 40, *summary_lines(l), l.url]))
@@ -103,7 +104,7 @@ def run(dry_run=False):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--dry-run", action="store_true", help="print matches, send nothing, keep state")
-    p.add_argument("--test-notify", action="store_true", help="send one sample message to email + WhatsApp")
+    p.add_argument("--test-notify", action="store_true", help="send one sample message to email + Telegram")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if a.test_notify:
@@ -116,10 +117,14 @@ def main():
         cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
         tpl = cfg["notify"]["message_template"]
         print("email:", send_email([demo], tpl))
-        wa = GreenAPI()
-        print("whatsapp enabled:", wa.enabled)
-        if wa.enabled:
-            wa.send_listing(demo, tpl, 0)
+        st = load_state()
+        tg = Telegram(st.get("telegram_chat_id"))
+        print("telegram enabled:", tg.enabled)
+        if tg.enabled:
+            demo.images = ["https://img.yad2.co.il/Pic/202612/06/2_6/o/o2_6_1_07003_20261206091743.jpg"]
+            tg.send_listing(demo, tpl, 1)
+            st["telegram_chat_id"] = tg.chat_id
+            save_state(st)
         return
     run(dry_run=a.dry_run)
 

@@ -14,7 +14,7 @@ CFG = {
     "neighborhoods": ["הצפון הישן", "בבלי", "תכנית ל", "צהלה"],
     "requirements": {"elevator_if_not_ground": True, "mamad": True, "pets_allowed": True},
     "preferences": {"parquet": True, "balcony": True},
-    "notify": {"max_whatsapp_per_run": 10, "photos_per_listing": 3,
+    "notify": {"max_telegram_per_run": 10, "photos_per_listing": 3,
                "message_template": "היי, לגבי הדירה ב{address}"},
 }
 
@@ -118,9 +118,11 @@ def test_run_dedupes_and_notifies(tmp_path, monkeypatch):
 
     class WA:
         enabled = True
+        chat_id = "123"
+        def __init__(self, chat_id=None): pass
         def send_listing(self, l, tpl, n): sent_wa.append(l.id)
         def send_text(self, t): sent_wa.append("text")
-    monkeypatch.setattr(main, "GreenAPI", WA)
+    monkeypatch.setattr(main, "Telegram", WA)
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
 
     m1 = main.run()
@@ -138,3 +140,33 @@ def test_pets_regex():
         assert filters.NO_PETS_RE.search(t), t
     for t in ["בעלי חיים בהסכמה", "מתאים לבעלי חיים", "אפשר עם כלב"]:
         assert not filters.NO_PETS_RE.search(t), t
+
+
+def test_telegram(monkeypatch):
+    calls = []
+
+    class R:
+        def __init__(self, res): self.res = res
+        def json(self): return {"ok": True, "result": self.res}
+
+    def fake_post(url, json=None, timeout=None):
+        method = url.rsplit("/", 1)[-1]
+        calls.append((method, json))
+        if method == "getUpdates":
+            return R([{"message": {"chat": {"id": 42}}}])
+        return R({})
+    monkeypatch.setattr(notify.requests, "post", fake_post)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x")
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    tg = notify.Telegram()
+    assert tg.enabled and tg.chat_id == "42"
+    sess = build_session()
+    l = Yad2Client(session=sess, delay=(0, 0)).search(5000, 4, 12000, 1)[0]
+    Yad2Client(session=sess, delay=(0, 0)).enrich(l)
+    filters.score(l, CFG)
+    tg.send_listing(l, CFG["notify"]["message_template"], 3)
+    methods = [c[0] for c in calls]
+    assert methods == ["getUpdates", "sendMediaGroup", "sendMessage"]
+    assert len(calls[1][1]["media"]) == 3
+    kb = calls[2][1]["reply_markup"]["inline_keyboard"]
+    assert kb[0][0]["url"] == l.url and kb[1][0]["url"].startswith("https://wa.me/972")

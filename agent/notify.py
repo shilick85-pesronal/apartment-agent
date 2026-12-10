@@ -52,47 +52,71 @@ def summary_lines(l: Listing) -> list:
     return lines
 
 
-# ---------------- WhatsApp (Green API) ----------------
-class GreenAPI:
-    def __init__(self):
-        self.instance = _env("GREEN_API_INSTANCE_ID")
-        self.token = _env("GREEN_API_TOKEN")
-        self.base = _env("GREEN_API_URL", "https://api.green-api.com").rstrip("/")
-        self.chat_id = _env("WHATSAPP_TO")          # e.g. 972501234567
-        if self.chat_id and "@" not in self.chat_id:
-            self.chat_id = self.chat_id.lstrip("+") + "@c.us"
+# ---------------- Telegram bot ----------------
+class Telegram:
+    """Sends listings through a Telegram bot (official Bot API, free).
+
+    Needs TELEGRAM_BOT_TOKEN. TELEGRAM_CHAT_ID is optional: if it is missing, the
+    chat is found automatically from the last message someone sent the bot.
+    """
+
+    def __init__(self, chat_id=""):
+        self.token = _env("TELEGRAM_BOT_TOKEN")
+        self.chat_id = _env("TELEGRAM_CHAT_ID") or str(chat_id or "")
+        if self.token and not self.chat_id:
+            self.chat_id = self.discover_chat_id()
 
     @property
     def enabled(self):
-        return bool(self.instance and self.token and self.chat_id)
+        return bool(self.token and self.chat_id)
 
     def _call(self, method, payload):
-        url = f"{self.base}/waInstance{self.instance}/{method}/{self.token}"
-        r = requests.post(url, json=payload, timeout=60)
-        r.raise_for_status()
-        return r.json()
+        r = requests.post(f"https://api.telegram.org/bot{self.token}/{method}",
+                          json=payload, timeout=60)
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"telegram {method}: {data.get('description')}")
+        return data["result"]
 
-    def send_text(self, text):
-        return self._call("sendMessage", {"chatId": self.chat_id, "message": text})
+    def discover_chat_id(self) -> str:
+        try:
+            updates = self._call("getUpdates", {"limit": 100})
+        except Exception as e:
+            log.error("telegram: %s", e)
+            return ""
+        for u in reversed(updates):
+            chat = (u.get("message") or {}).get("chat") or {}
+            if chat.get("id"):
+                log.info("telegram: found chat id %s", chat["id"])
+                return str(chat["id"])
+        log.warning("telegram: no chat found — send any message to your bot first")
+        return ""
 
-    def send_image(self, url, caption=""):
-        name = url.rsplit("/", 1)[-1].split("?")[0] or "photo.jpg"
-        return self._call("sendFileByUrl", {"chatId": self.chat_id, "urlFile": url,
-                                            "fileName": name, "caption": caption})
+    def send_text(self, text, buttons=None):
+        payload = {"chat_id": self.chat_id, "text": text, "disable_web_page_preview": True}
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": [[b] for b in buttons]}
+        return self._call("sendMessage", payload)
 
     def send_listing(self, l: Listing, template: str, n_photos: int):
         text = "\n".join(summary_lines(l))
-        text += f"\n\n🔗 למודעה: {l.url}"
+        buttons = [{"text": "🔗 פתיחת המודעה", "url": l.url}]
         link = wa_contact_link(l, template)
         if link:
-            text += f"\n💬 לשליחת הודעה למפרסם: {link}"
-        photos = l.images[:n_photos]
-        if photos:
-            self.send_image(photos[0], caption=text)
-            for p in photos[1:]:
-                self.send_image(p)
-        else:
-            self.send_text(text)
+            buttons.append({"text": "💬 וואטסאפ למפרסם", "url": link})
+        photos = l.images[:max(0, min(n_photos, 10))]
+        if len(photos) >= 2:
+            try:
+                self._call("sendMediaGroup", {"chat_id": self.chat_id, "media": [
+                    {"type": "photo", "media": u} for u in photos]})
+            except Exception as e:
+                log.warning("telegram photos failed for %s: %s", l.id, e)
+        elif photos:
+            try:
+                self._call("sendPhoto", {"chat_id": self.chat_id, "photo": photos[0]})
+            except Exception as e:
+                log.warning("telegram photo failed for %s: %s", l.id, e)
+        self.send_text(text, buttons)
 
 
 # ---------------- Email (SMTP, e.g. Gmail app password) ----------------

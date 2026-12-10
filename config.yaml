@@ -44,6 +44,6 @@ preferences:                     # לא חובה — רק מסומן ⭐ ומק�
   balcony: true
 
 notify:
-  max_whatsapp_per_run: 10       # הגבלה כדי לא להציף את הוואטסאפ (השאר יגיעו במייל)
-  photos_per_listing: 3          # כמה תמונות לשלוח בוואטסאפ לכל דירה
+  max_telegram_per_run: 10       # הגבלה כדי לא להציף את הטלגרם (השאר יגיעו במייל)
+  photos_per_listing: 4          # כמה תמונות לשלוח בטלגרם לכל דירה (עד 10)
   message_template: "היי, ראיתי את המודעה שלך ביד2 על הדירה ב{address}. היא עדיין רלוונטית?"
